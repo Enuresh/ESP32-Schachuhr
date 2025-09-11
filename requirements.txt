@@ -1,0 +1,4 @@
+mpremote
+pyserial
+esptool
+micropython-esp32-esp32_generic-stubs>=1.25.0,<1.26.0
