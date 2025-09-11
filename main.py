@@ -1,11 +1,13 @@
+# Steuerung der GPIO-Pins (General Purpose Input Output)
 from machine import Pin
+# Ansteuerung des LCD-Displays
 from esp32_gpio_lcd import GpioLcd
 import time
 
 # --- Globale Konstanten ---
 # Zeitmodi in Sekunden
 MODE_BLITZ = 5 * 60
-MODE_CLASSIC = 60 * 60
+MODE_CLASSIC = 90 * 60
 INCREMENT_BLITZ = 3
 LONG_PRESS_MS = 2000
 
@@ -20,26 +22,39 @@ lcd = GpioLcd(rs_pin=Pin(25),  # Verbunden mit 25/D2
               )
 
 # --- Taster Initialisierung ---
+# Pin.IN: Der Pin wird als Eingang konfiguriert (er "hört" auf Signale).
+# Pin.PULL_UP: Ein interner Widerstand im ESP32 wird aktiviert,
+# der den Pin auf eine hohe Spannung (3.3V) zieht.
+# -> Das bedeutet: Wenn der Taster NICHT gedrückt ist, liest der Pin eine 1.
+# -> Wenn der Taster gedrückt wird, verbindet er den Pin mit Masse (GND), und der Pin liest eine 0.
 button_p1 = Pin(22, Pin.IN, Pin.PULL_UP)  # 22/SCL
 button_p2 = Pin(18, Pin.IN, Pin.PULL_UP)  # 18/SCK
 button_mode = Pin(23, Pin.IN, Pin.PULL_UP)  # 23/MOSI
 button_reset = Pin(19, Pin.IN, Pin.PULL_UP)  # 19/MISO
 
-# Piezosummer (als Ausgänge initialisieren)
+# Piezosummer
+# Pin.OUT: Der Pin wird als Ausgang konfiguriert (er sendet Signale/Spannung)
 buzzer_left = Pin(17, Pin.OUT) # 17/D10
 buzzer_right = Pin(21, Pin.OUT) #21/SDA
+
+# Summer am Anfang ausschalten
 buzzer_left.value(0)
 buzzer_right.value(0)
 
 # --- Zustandsvariablen ---
 # Speichern den aktuellen Zustand des Spiels
-game_state = "SETUP"  # Mögliche Zustände: SETUP, READY, RUNNING, PAUSED, FINISHED
+game_state = "SETUP"    # Mögliche Zustände: SETUP, READY, RUNNING, PAUSED, FINISHED
 current_mode = MODE_BLITZ
 time_p1 = current_mode
 time_p2 = current_mode
-active_player = 0  # 0: Keiner, 1: Spieler 1, 2: Spieler 2
-last_tick = 0
-pause_start_time = 0
+active_player = 0       # 0: Keiner, 1: Spieler 1, 2: Spieler 2
+last_tick = 0           # Zeitstempel des letzten Sekundentakts, wichtig für die Zeitberechnung
+pause_start_time = 0    # Zeitstempel, wann das Spiel pausiert wurde
+
+p1_pressed = False
+p2_pressed = False
+mode_pressed = False
+reset_pressed = False
 
 # --- Hilfsfunktionen ---
 def beep(buzzer_pin, duration_ms=50):
@@ -52,7 +67,7 @@ def end_sound():
     """Erzeugt einen langen Ton für das Spielende."""
     buzzer_left.value(1)
     buzzer_right.value(1)
-    time.sleep(5)
+    time.sleep(4)
     buzzer_left.value(0)
     buzzer_right.value(0)
 
@@ -66,24 +81,32 @@ def format_time(seconds):
 def update_display():
     """Aktualisiert die LCD-Anzeige basierend auf dem Spielzustand."""
     lcd.clear()
+    lcd.move_to(0, 0)
     if game_state == "SETUP":
-        mode_name = "Blitz 5+3" if current_mode == MODE_BLITZ else "Classic 60"
-        lcd.putstr(f"Modus: \n{mode_name}")
+        mode_name = "Blitz 5" if current_mode == MODE_BLITZ else "Classic 90"
+        lcd.putstr("Modus:")
+        lcd.move_to(0, 1)
+        lcd.putstr(mode_name)
     elif game_state == "READY":
-        lcd.putstr("Bereit...\nDruecke P1/P2")
+        lcd.putstr("Start:")
+        lcd.move_to(0, 1)
+        lcd.putstr("P1/P2 druecken")
     elif game_state == "PAUSED":
-        lcd.putstr("|| PAUSE\nModus=Weiter")
+        lcd.putstr("       ||       \n     PAUSE!")
     elif game_state in ["RUNNING", "FINISHED"]:
-        p1_indicator = ">" if active_player == 1 else " "
-        p2_indicator = ">" if active_player == 2 else " "
-        lcd.putstr(f"P1{p1_indicator} {format_time(time_p1)}\nP2{p2_indicator} {format_time(time_p2)}")
+        p1_indicator = "<<" if active_player == 1 else " "
+        p2_indicator = ">>" if active_player == 2 else " "
+        line1 = f"P1{p1_indicator}         {p2_indicator}P2"
+        lcd.putstr(line1)
+        lcd.move_to(0, 1)
+        line2 = f"{format_time(time_p1)}      {format_time(time_p2)}"
+        lcd.putstr(line2)
+
         if game_state == "FINISHED":
             winner = "P2 gewinnt!" if time_p1 <= 0 else "P1 gewinnt!"
-            # Wir überschreiben die Anzeige mit dem Gewinner, aber die Zeiten bleiben sichtbar
             lcd.move_to(0, 0)
-            lcd.putstr("--- SPIEL ENDE ---")
-            lcd.move_to(0, 1)
-            lcd.putstr(f"   {winner}   ")
+            winner_text = f"{winner:^16}"
+            lcd.putstr(winner_text)
 
 
 def reset_game():
@@ -125,7 +148,8 @@ while True:
 
     # --- Taster-Abfrage ---
     # Spieler 1
-    if button_p1.value() == 0:
+    if button_p1.value() == 0 and not p1_pressed:
+        p1_pressed = True
         beep(buzzer_left)
         if game_state == "RUNNING" and active_player == 1:
             if current_mode == MODE_BLITZ: time_p1 += INCREMENT_BLITZ
@@ -136,10 +160,12 @@ while True:
             game_state = "RUNNING"
             last_tick = now
         update_display()
-        time.sleep_ms(200)
+    elif button_p1.value() == 1:
+        p1_pressed = False
 
     # Spieler 2
-    if button_p2.value() == 0:
+    if button_p2.value() == 0 and not p2_pressed:
+        p2_pressed = True
         beep(buzzer_right)
         if game_state == "RUNNING" and active_player == 2:
             if current_mode == MODE_BLITZ: time_p2 += INCREMENT_BLITZ
@@ -150,10 +176,12 @@ while True:
             game_state = "RUNNING"
             last_tick = now
         update_display()
-        time.sleep_ms(200)
+    elif button_p2.value() == 1:
+        p2_pressed = False
 
     # Modus / Pause
-    if button_mode.value() == 0:
+    if button_mode.value() == 0 and not mode_pressed:
+        mode_pressed = True
         beep(buzzer_right)
         if game_state == "SETUP":
             current_mode = MODE_CLASSIC if current_mode == MODE_BLITZ else MODE_BLITZ
@@ -165,20 +193,26 @@ while True:
             game_state = "RUNNING"
             paused_duration = time.ticks_diff(now, pause_start_time)
             last_tick += paused_duration  # Korrigiert den Startzeitpunkt um die Pausendauer
+        elif game_state == "FINISHED":
+            reset_game()
         update_display()
-        time.sleep_ms(200)
+    elif button_mode.value() == 1:
+        mode_pressed = False
 
     # Reset
-    if button_reset.value() == 0:
+    if button_reset.value() == 0 and not reset_pressed:
+        reset_pressed = True
         beep(buzzer_left)
         press_start_time = now
-        time.sleep_ms(50)  # kurzes Warten, um Prellen zu vermeiden
+
         while button_reset.value() == 0:
             if time.ticks_diff(time.ticks_ms(), press_start_time) > LONG_PRESS_MS:
                 reset_game()
-                while button_reset.value() == 0: pass  # Warten auf Loslassen
                 break
         else:  # Schleife wurde nicht durch break verlassen -> kurzer Druck
             if game_state == "SETUP":
                 game_state = "READY"
                 update_display()
+
+    elif button_reset.value() == 1:
+        reset_pressed = False
